@@ -22,6 +22,8 @@ namespace UGC.Dropview
         public bool autoCloseOnSelect = true;
         public bool closeOnOutsideClick = true;
         public bool enableVirtualization = false;
+        public bool adaptiveHeight = false;
+        public float itemSpacing = 0f;
         public float itemHeight = 28f;
         public int maxVisibleCount = 8;
         public float maxScrollHeight = 300f;
@@ -56,6 +58,16 @@ namespace UGC.Dropview
         bool lastIsAbove;
         float lastTopY;
         float lastHeightForPosition;
+        readonly Dictionary<DropItemBase, float> itemBaseHeights = new Dictionary<DropItemBase, float>();
+        float adaptiveContentHeight;
+        LayoutGroup contentLayoutGroup;
+        ContentSizeFitter contentSizeFitter;
+        bool contentLayoutGroupWasEnabled;
+        bool contentSizeFitterWasEnabled;
+        bool contentLayoutCached;
+        float contentSpacing;
+        int contentPaddingTop;
+        int contentPaddingBottom;
 
         void Awake()
         {
@@ -265,6 +277,7 @@ namespace UGC.Dropview
                 }
             }
             itemGOs.Clear();
+            itemBaseHeights.Clear();
             if (pool != null) pool.Clear();
             for (int i = contentRect.childCount - 1; i >= 0; i--)
             {
@@ -345,6 +358,7 @@ namespace UGC.Dropview
                         OnSelectionChanged?.Invoke(new List<string>(selectedIds));
                     };
                     itemGOs.Add(dropItem);
+                    if (dropItem != null) itemBaseHeights[dropItem] = ResolveIntrinsicItemHeight(dropItem);
                 }
             }
             else
@@ -358,6 +372,11 @@ namespace UGC.Dropview
             }
             {
                 RefreshSelectionVisuals();
+            }
+            if (!enableVirtualization)
+            {
+                RefreshAdaptiveLayout();
+                if (IsOpen && adaptiveHeight) RefreshOpenContainerLayout();
             }
         }
 
@@ -417,6 +436,15 @@ namespace UGC.Dropview
             OnSelectionChanged?.Invoke(new List<string>(selectedIds));
         }
 
+        public void SetAdaptiveHeight(bool value)
+        {
+            if (adaptiveHeight == value) return;
+            adaptiveHeight = value;
+            if (enableVirtualization) return;
+            RefreshAdaptiveLayout();
+            RefreshOpenContainerLayout();
+        }
+
         public void Open()
         {
             if (IsOpen) return;
@@ -430,6 +458,7 @@ namespace UGC.Dropview
             var containerCanvas = EnsureSorting(scrollRect.transform, this.sortingOrder);
 
             scrollRect.gameObject.SetActive(true);
+            if (!enableVirtualization) RefreshAdaptiveLayout();
             LayoutRebuilder.ForceRebuildLayoutImmediate(contentRect);
             
             PositionContent(canvas);
@@ -535,6 +564,10 @@ namespace UGC.Dropview
                 {
                     h = Mathf.Max(1f, items.Count * itemHeight);
                 }
+                else if (adaptiveHeight)
+                {
+                    h = Mathf.Max(1f, adaptiveContentHeight) + ComputeChromeHeight();
+                }
                 else
                 {
                     float preferred = LayoutUtility.GetPreferredHeight(contentRect);
@@ -544,6 +577,237 @@ namespace UGC.Dropview
             }
             if (maxScrollHeight > 0f) return Mathf.Min(maxScrollHeight, h);
             return h;
+        }
+
+        void CacheContentLayoutComponents()
+        {
+            if (contentLayoutCached || contentRect == null) return;
+            contentLayoutCached = true;
+            contentLayoutGroup = contentRect.GetComponent<LayoutGroup>();
+            contentSizeFitter = contentRect.GetComponent<ContentSizeFitter>();
+            if (contentLayoutGroup != null) contentLayoutGroupWasEnabled = contentLayoutGroup.enabled;
+            if (contentSizeFitter != null) contentSizeFitterWasEnabled = contentSizeFitter.enabled;
+            var verticalLayout = contentLayoutGroup as HorizontalOrVerticalLayoutGroup;
+            if (verticalLayout != null)
+            {
+                contentSpacing = verticalLayout.spacing;
+                contentPaddingTop = verticalLayout.padding.top;
+                contentPaddingBottom = verticalLayout.padding.bottom;
+            }
+        }
+
+        void SetContentLayoutControlsEnabled(bool enabled)
+        {
+            CacheContentLayoutComponents();
+            if (contentLayoutGroup != null) contentLayoutGroup.enabled = enabled && contentLayoutGroupWasEnabled;
+            if (contentSizeFitter != null) contentSizeFitter.enabled = enabled && contentSizeFitterWasEnabled;
+        }
+
+        float ResolveContentWidth()
+        {
+            var hostRect = scrollRect != null ? scrollRect.transform as RectTransform : null;
+            var triggerRect = transform as RectTransform;
+            float width;
+            if (Positioning.matchTriggerWidth && triggerRect != null)
+            {
+                width = triggerRect.rect.width;
+            }
+            else
+            {
+                width = hostRect != null && hostRect.sizeDelta.x > 0f ? hostRect.sizeDelta.x : 200f;
+            }
+            return Mathf.Max(1f, width);
+        }
+
+        float ResolveIntrinsicItemHeight(DropItemBase item)
+        {
+            var rt = item != null ? item.transform as RectTransform : null;
+            if (rt == null) return 0f;
+            float h = Mathf.Approximately(rt.anchorMin.y, rt.anchorMax.y)
+                ? rt.rect.height
+                : rt.sizeDelta.y;
+            if (h <= 0f) h = rt.sizeDelta.y;
+            return Mathf.Max(0f, h);
+        }
+
+        void RefreshAdaptiveLayout()
+        {
+            if (contentRect == null) return;
+            bool useAdaptive = adaptiveHeight && !enableVirtualization;
+            SetContentLayoutControlsEnabled(!useAdaptive);
+            if (!useAdaptive)
+            {
+                adaptiveContentHeight = 0f;
+                return;
+            }
+
+            float width = ResolveContentWidth();
+            float spacing = itemSpacing > 0f ? itemSpacing : contentSpacing;
+            float y = contentPaddingTop;
+            for (int i = 0; i < itemGOs.Count; i++)
+            {
+                var item = itemGOs[i];
+                if (item == null) continue;
+                var rt = item.transform as RectTransform;
+                if (rt == null) continue;
+                float h = MeasureItemHeight(item, width);
+                ApplyItemLayout(rt, h, y, width);
+                y += h;
+                if (i < itemGOs.Count - 1) y += spacing;
+            }
+            adaptiveContentHeight = Mathf.Max(1f, y + contentPaddingBottom);
+            contentRect.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, adaptiveContentHeight);
+        }
+
+        static void ApplyItemLayout(RectTransform rt, float height, float y, float contentWidth)
+        {
+            Vector2 anchorMin = rt.anchorMin;
+            Vector2 anchorMax = rt.anchorMax;
+            Vector2 pivot = rt.pivot;
+            float x = rt.anchoredPosition.x;
+            rt.anchorMin = new Vector2(anchorMin.x, 1f);
+            rt.anchorMax = new Vector2(anchorMax.x, 1f);
+            rt.pivot = new Vector2(pivot.x, 1f);
+            rt.anchoredPosition = new Vector2(x, -y);
+            rt.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, height);
+            if (Mathf.Approximately(anchorMin.x, anchorMax.x) && rt.sizeDelta.x <= 0f)
+            {
+                rt.SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal, contentWidth);
+            }
+        }
+
+        static float ResolveItemWidth(RectTransform itemRect, float contentWidth)
+        {
+            if (!Mathf.Approximately(itemRect.anchorMin.x, itemRect.anchorMax.x))
+            {
+                return Mathf.Max(1f, contentWidth * (itemRect.anchorMax.x - itemRect.anchorMin.x)
+                    + itemRect.offsetMax.x - itemRect.offsetMin.x);
+            }
+            if (itemRect.rect.width > 0f) return itemRect.rect.width;
+            return Mathf.Max(1f, itemRect.sizeDelta.x);
+        }
+
+        float MeasureItemHeight(DropItemBase item, float width)
+        {
+            float baseHeight = 0f;
+            if (itemBaseHeights.TryGetValue(item, out float recorded) && recorded > 0f) baseHeight = recorded;
+
+            if (itemRenderer is IDropItemHeightMeasurer measurer)
+            {
+                float measuredByRenderer = measurer.MeasureHeight(item, item.data, width);
+                if (measuredByRenderer > 0f) return measuredByRenderer;
+            }
+
+            float height = baseHeight;
+            var itemRect = item.transform as RectTransform;
+            if (itemRect != null)
+            {
+                float itemWidth = ResolveItemWidth(itemRect, width);
+                var texts = item.GetComponentsInChildren<Text>(true);
+                for (int i = 0; i < texts.Length; i++)
+                {
+                    var text = texts[i];
+                    if (text == null || text.font == null || !text.enabled) continue;
+                    float textWidth = ResolveTextWidth(itemRect, text.rectTransform, itemWidth);
+                    if (textWidth <= 0f) continue;
+                    var settings = text.GetGenerationSettings(new Vector2(textWidth, 0f));
+                    float preferred = text.cachedTextGeneratorForLayout.GetPreferredHeight(text.text ?? string.Empty, settings)
+                        / Mathf.Max(0.0001f, text.pixelsPerUnit);
+                    float required = ResolveRequiredItemHeight(itemRect, text.rectTransform, preferred, baseHeight);
+                    height = Mathf.Max(height, required);
+                }
+            }
+            if (height <= 0f) height = itemHeight;
+            return Mathf.Max(1f, height);
+        }
+
+        static float ResolveTextWidth(RectTransform itemRect, RectTransform textRect, float itemWidth)
+        {
+            if (textRect.parent == itemRect)
+            {
+                float min = textRect.anchorMin.x;
+                float max = textRect.anchorMax.x;
+                if (!Mathf.Approximately(min, max))
+                {
+                    return Mathf.Max(1f, itemWidth * (max - min) + textRect.offsetMax.x - textRect.offsetMin.x);
+                }
+                if (textRect.rect.width > 0f) return textRect.rect.width;
+                return Mathf.Max(1f, Mathf.Abs(textRect.sizeDelta.x));
+            }
+            return textRect.rect.width > 0f ? textRect.rect.width : Mathf.Max(1f, itemWidth);
+        }
+
+        static float ResolveRequiredItemHeight(RectTransform itemRect, RectTransform textRect, float preferredHeight, float baseItemHeight)
+        {
+            if (textRect.parent == itemRect)
+            {
+                float min = textRect.anchorMin.y;
+                float max = textRect.anchorMax.y;
+                if (!Mathf.Approximately(min, max))
+                {
+                    float factor = Mathf.Max(0.0001f, max - min);
+                    return Mathf.Max(0f, (preferredHeight + textRect.offsetMin.y - textRect.offsetMax.y) / factor);
+                }
+                float labelHeight = textRect.rect.height;
+                float padding = labelHeight > 0f && baseItemHeight > labelHeight ? baseItemHeight - labelHeight : 0f;
+                return preferredHeight + padding;
+            }
+            float nestedHeight = textRect.rect.height;
+            float nestedPadding = nestedHeight > 0f && baseItemHeight > nestedHeight ? baseItemHeight - nestedHeight : 0f;
+            return preferredHeight + nestedPadding;
+        }
+
+        float ComputeChromeHeight()
+        {
+            var hostRect = scrollRect != null ? scrollRect.transform as RectTransform : null;
+            if (hostRect == null) return 0f;
+            var hostLayout = hostRect.GetComponent<HorizontalOrVerticalLayoutGroup>();
+            float total = 0f;
+            int chromeCount = 0;
+            int layoutChildCount = 0;
+            for (int i = 0; i < hostRect.childCount; i++)
+            {
+                var child = hostRect.GetChild(i);
+                if (child == null || !child.gameObject.activeSelf) continue;
+                if (viewportRect != null && child == viewportRect) continue;
+                if (contentRect != null && child == contentRect) continue;
+                var rt = child as RectTransform;
+                if (rt == null) continue;
+                bool isChrome = hostLayout != null
+                    || rt.GetComponent<LayoutElement>() != null
+                    || rt.GetComponent<LayoutGroup>() != null;
+                if (!isChrome) continue;
+                if (hostLayout != null) layoutChildCount++;
+                float preferred = LayoutUtility.GetPreferredHeight(rt);
+                float childHeight = preferred > 0f ? preferred : Mathf.Max(0f, rt.rect.height);
+                total += childHeight;
+                chromeCount++;
+            }
+            if (hostLayout != null && chromeCount > 0)
+            {
+                if (layoutChildCount == 0) layoutChildCount = chromeCount;
+                total += hostLayout.padding.top + hostLayout.padding.bottom;
+                if (layoutChildCount > 1) total += hostLayout.spacing * (layoutChildCount - 1);
+            }
+            return total;
+        }
+
+        void RefreshOpenContainerLayout()
+        {
+            if (!IsOpen || enableVirtualization || scrollRect == null || contentRect == null) return;
+            var canvas = GetRootCanvas();
+            if (canvas == null) return;
+            if (animCoroutine != null)
+            {
+                StopCoroutine(animCoroutine);
+                animCoroutine = null;
+            }
+            PositionContent(canvas);
+            var hostRect = scrollRect.transform as RectTransform;
+            if (hostRect != null)
+            {
+                hostRect.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, lastHeightForPosition);
+            }
         }
 
         IEnumerator Animate(bool opening)

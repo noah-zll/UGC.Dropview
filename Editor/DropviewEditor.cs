@@ -14,6 +14,8 @@ namespace UGC.Dropview.Editor
         SerializedProperty autoCloseOnSelect;
         SerializedProperty closeOnOutsideClick;
         SerializedProperty enableVirtualization;
+        SerializedProperty adaptiveHeight;
+        SerializedProperty itemSpacing;
         SerializedProperty itemHeight;
         SerializedProperty maxVisibleCount;
         SerializedProperty maxScrollHeight;
@@ -32,6 +34,8 @@ namespace UGC.Dropview.Editor
             autoCloseOnSelect = serializedObject.FindProperty("autoCloseOnSelect");
             closeOnOutsideClick = serializedObject.FindProperty("closeOnOutsideClick");
             enableVirtualization = serializedObject.FindProperty("enableVirtualization");
+            adaptiveHeight = serializedObject.FindProperty("adaptiveHeight");
+            itemSpacing = serializedObject.FindProperty("itemSpacing");
             itemHeight = serializedObject.FindProperty("itemHeight");
             maxVisibleCount = serializedObject.FindProperty("maxVisibleCount");
             maxScrollHeight = serializedObject.FindProperty("maxScrollHeight");
@@ -52,9 +56,16 @@ namespace UGC.Dropview.Editor
             if (autoCloseOnSelect != null) EditorGUILayout.PropertyField(autoCloseOnSelect);
             if (closeOnOutsideClick != null) EditorGUILayout.PropertyField(closeOnOutsideClick);
             if (enableVirtualization != null) EditorGUILayout.PropertyField(enableVirtualization);
-            if (enableVirtualization.boolValue)
+            bool virtualized = enableVirtualization != null && enableVirtualization.boolValue;
+            if (adaptiveHeight != null) EditorGUILayout.PropertyField(adaptiveHeight);
+            bool adaptive = adaptiveHeight != null && adaptiveHeight.boolValue;
+            if (!virtualized && adaptive && itemSpacing != null) EditorGUILayout.PropertyField(itemSpacing);
+            if (virtualized || adaptive)
             {
                 if (itemHeight != null) EditorGUILayout.PropertyField(itemHeight);
+            }
+            if (virtualized)
+            {
                 if (maxVisibleCount != null) EditorGUILayout.PropertyField(maxVisibleCount);
             }
             if (maxScrollHeight != null) EditorGUILayout.PropertyField(maxScrollHeight);
